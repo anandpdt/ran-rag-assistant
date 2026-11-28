@@ -1,0 +1,9 @@
+backend/chunking_retrieval/retrieval_index/*
+!backend/chunking_retrieval/retrieval_index/.gitkeep
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.env
+.env.*
+!.env.example
