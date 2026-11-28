@@ -1,49 +1,89 @@
 # RAN RAG Assistant
 
-Retrieval-augmented troubleshooting for Radio Access Network (RAN) questions. This project combines telecom knowledge and sample network data with hybrid retrieval, reranking, and a locally loaded language model.
+A prototype for exploring how retrieval-augmented generation can support Radio Access Network (RAN) troubleshooting. It combines telecom reference material and example network data with dense and keyword retrieval, result fusion, reranking, and a locally loaded language model. A small React interface sends diagnostic questions to a FastAPI backend.
 
-> Research prototype. The API currently expects a locally built retrieval index and a GPU-capable model runtime. Generated responses are not validated network engineering advice.
+> **Status:** Research prototype. The backend expects a locally generated retrieval index and a GPU-capable model runtime. Generated reports can be incomplete or incorrect and should be treated as investigation aids, not authoritative network engineering guidance.
 
-## Capabilities
+## What it does
 
-- FastAPI chat endpoint for telecom fault reports.
-- Dense retrieval with ChromaDB and sparse retrieval with BM25.
-- Reciprocal Rank Fusion followed by cross-encoder reranking.
-- Local Hugging Face language model (`AliMaatouk/Gemma-2B-Tele-it`).
-- Dataset examples for 3GPP, TeleQnA, O-RAN anomalies, and network simulations.
-- React/Vite interface.
+Given a plain-language issue, the backend:
 
-## Layout
+1. Searches the local knowledge index for relevant log examples.
+2. Interprets selected telemetry values and identifies a likely protocol area.
+3. Retrieves related specification and question-answer material.
+4. Asks the configured local model to produce a short report with an executive summary, root-cause analysis, and recommended actions.
+5. Returns the report together with the retrieved log and specification context for inspection.
+
+The source datasets include parsed 3GPP Release 16/18 material, TeleQnA examples, O-RAN anomaly data, and a small network simulation dataset.
+
+## Retrieval pipeline
+
+- **Dense search:** ChromaDB with `BAAI/bge-small-en-v1.5` embeddings.
+- **Sparse search:** BM25 keyword matching for exact terms and telecom acronyms.
+- **Fusion:** Reciprocal Rank Fusion combines the two result lists.
+- **Reranking:** `cross-encoder/ms-marco-MiniLM-L-6-v2` reorders candidate passages.
+- **Generation:** `AliMaatouk/Gemma-2B-Tele-it` is loaded through Transformers and PyTorch.
+
+The model, embedding, reranker, and index are separate local runtime requirements. The index itself is generated from the included JSON inputs and is not stored in Git.
+
+## Repository map
 
 ```text
-frontend/                         React + Vite user interface
-backend/chunking_retrieval/       API, agent, retriever, and index builder
-backend/dataset/                  Source JSON datasets
+backend/
+  dataset/                         JSON knowledge and sample data
+  chunking_retrieval/
+    main.py                        FastAPI endpoint and report flow
+    agent.py                       Model loading and report generation
+    retriever.py                   Chroma, BM25, RRF, and reranking
+    build_retrieval_index.py       Chunking and local index construction
+    requirements.txt               Python runtime dependencies
+frontend/
+  src/App.jsx                      Chat interface
+  src/components/                  Chat messages and typing indicator
 ```
 
-Generated index files are excluded from Git. Build the index locally before starting the API.
+Generated files under `backend/chunking_retrieval/retrieval_index/` are ignored by Git. Rebuild them locally after installing the Python dependencies.
 
 ## Requirements
 
-- Python 3.10+ and a CUDA-capable GPU for the current model/retriever configuration.
-- Node.js 18+ and npm.
-- Disk space and memory for the models and local index.
+- Python 3.10 or newer.
+- A CUDA-capable GPU is expected by the current model and retrieval code. The source explicitly selects CUDA for the embedding and reranker models, and the language model may require substantial GPU and system memory.
+- Node.js 18 or newer and npm.
+- Sufficient disk space for downloaded model weights and the generated vector/BM25 indexes.
 
-## Setup
+CPU-only operation is not currently a documented supported configuration; it would require changing the device selection and reviewing memory/performance needs.
 
-### Backend
+## Getting started
+
+### 1. Build the local knowledge index
+
+From the repository root, create and activate a virtual environment, then install the backend dependencies:
 
 ```bash
 cd backend/chunking_retrieval
 python -m venv .venv
+# Windows PowerShell: .venv\Scripts\Activate.ps1
+# macOS/Linux: source .venv/bin/activate
+python -m pip install --upgrade pip
 pip install -r requirements.txt
 python build_retrieval_index.py
+```
+
+The index builder reads the JSON datasets from `backend/dataset/`, chunks and deduplicates content, computes embeddings, and writes a Chroma collection and BM25 data beneath `retrieval_index/`. The first run may download model assets and take time. The API expects a collection named `telecom_rag` and the BM25 pickle generated by this script.
+
+### 2. Start the backend
+
+From `backend/chunking_retrieval/` with the virtual environment active:
+
+```bash
 python main.py
 ```
 
-The API listens at `http://localhost:8000`; interactive docs are at `/docs`.
+The API listens on `http://localhost:8000`. FastAPI’s interactive schema is available at `http://localhost:8000/docs`.
 
-### Frontend
+### 3. Start the frontend
+
+In another terminal:
 
 ```bash
 cd frontend
@@ -51,22 +91,42 @@ npm install
 npm run dev
 ```
 
-Open the Vite URL shown in the terminal.
+Open the local Vite URL printed by the command. The current UI calls `http://localhost:8000/api/chat` directly; update that URL if the backend runs elsewhere.
 
-## API
+## API reference
 
-`POST /api/chat` accepts JSON such as:
+### `POST /api/chat`
+
+Request body:
 
 ```json
-{"issue":"Investigate repeated RRC setup failures and high packet loss."}
+{
+  "issue": "Investigate repeated RRC setup failures and high packet loss."
+}
 ```
 
-The response includes a diagnostic report and retrieved log/specification context.
+Successful response fields:
 
-## Notes
+| Field | Description |
+| --- | --- |
+| `content` | Generated diagnostic report. |
+| `logs` | Retrieved and interpreted log context, or a fallback message when none is available. |
+| `specs` | Retrieved specification context, or a fallback message when none is available. |
 
-The current API enables permissive CORS and has no authentication. Do not expose it to untrusted networks without adding access control, request limits, and an explicit origin allowlist. The retriever selects CUDA devices, so CPU-only use requires code changes. Review licenses and redistribution terms for included datasets, model weights, and source documents.
+Errors are returned as HTTP 500 responses by the current endpoint. The API does not currently provide authentication, rate limiting, or per-user isolation.
 
-## License
+## Configuration and operational notes
 
-See [LICENSE](LICENSE). Third-party assets retain their own terms.
+- The current backend enables wildcard CORS and binds to `0.0.0.0` when run as a script. Keep it on a trusted development network unless you add authentication, request limits, and an explicit CORS origin allowlist.
+- The language model, embedding model, and reranker download from Hugging Face unless already cached. Check their model cards and licenses before redistribution or commercial use.
+- Rebuilding the index deletes and recreates the local `telecom_rag` Chroma collection. Back up any local index you need before rebuilding.
+- The code assumes the expected data files and index are present. Run the index builder before starting the API.
+- No hosted deployment or production readiness is implied by this repository.
+
+## Data, model, and licensing
+
+The repository includes a project `LICENSE`; it does not replace the terms applying to third-party datasets, 3GPP materials, model weights, or software dependencies. Check the source and redistribution conditions for each asset before publishing derived data or using the project commercially.
+
+## Contributing
+
+Bug reports and focused improvements are welcome. Include reproducible steps and sanitized example inputs. Do not include customer network logs, credentials, or sensitive operational data in issues or pull requests.
